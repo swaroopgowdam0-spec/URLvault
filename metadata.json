@@ -1,0 +1,6 @@
+{
+  "name": "URLVault",
+  "description": "Secure URL management system with public directory, encrypted private vault, passwordless email OTP, and TOTP MFA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
