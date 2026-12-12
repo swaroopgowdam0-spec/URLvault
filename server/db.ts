@@ -34,6 +34,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   otpResendCooldownSeconds: 60,
   sessionDurationHours: 12,
   allowCsvImport: true,
+  loginMethod: 'otp_and_mfa',
 };
 
 export async function getAppSettings(): Promise<AppSettings> {
@@ -43,6 +44,8 @@ export async function getAppSettings(): Promise<AppSettings> {
     const { data, error } = await sb.from('app_settings').select('key, value');
     if (error || !data) return DEFAULT_SETTINGS;
     const map = new Map<string, unknown>(data.map((r) => [r.key, r.value]));
+    const rawLoginMethod = map.get('login_method');
+    const loginMethod = rawLoginMethod === 'mfa_only' ? 'mfa_only' : 'otp_and_mfa';
     return {
       appName: typeof map.get('app_name') === 'string' ? (map.get('app_name') as string) : DEFAULT_SETTINGS.appName,
       mfaSessionMinutes: Number(map.get('mfa_session_minutes')) || DEFAULT_SETTINGS.mfaSessionMinutes,
@@ -51,9 +54,31 @@ export async function getAppSettings(): Promise<AppSettings> {
         Number(map.get('otp_resend_cooldown_seconds')) || DEFAULT_SETTINGS.otpResendCooldownSeconds,
       sessionDurationHours: Number(map.get('session_duration_hours')) || DEFAULT_SETTINGS.sessionDurationHours,
       allowCsvImport: map.get('allow_csv_import') !== false,
+      loginMethod,
     };
   } catch {
     return DEFAULT_SETTINGS;
+  }
+}
+
+export async function hasAnyActiveMfaUser(): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false;
+  try {
+    const sb = getSupabase();
+    const { data: creds } = await sb
+      .from('mfa_credentials')
+      .select('user_id')
+      .eq('is_enabled', true);
+    if (!creds || creds.length === 0) return false;
+    const userIds = creds.map((c) => c.user_id);
+    const { count } = await sb
+      .from('users')
+      .select('id', { count: 'exact', head: true })
+      .in('id', userIds)
+      .eq('status', 'active');
+    return (count ?? 0) > 0;
+  } catch {
+    return false;
   }
 }
 

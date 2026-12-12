@@ -108,6 +108,7 @@ export const updateSettingsSchema = z.object({
   otpResendCooldownSeconds: z.number().int().min(30).max(300).optional(),
   sessionDurationHours: z.number().int().min(1).max(72).optional(),
   allowCsvImport: z.boolean().optional(),
+  loginMethod: z.enum(['otp_and_mfa', 'mfa_only']).optional(),
 });
 
 export function slugify(input: string): string {

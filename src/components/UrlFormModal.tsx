@@ -69,7 +69,8 @@ export function UrlFormModal({
     editingUrl && editingUrl.visibility === 'private' && visibility === 'public'
   );
   const needsFreshMfa =
-    visibility === 'private' || editingUrl?.visibility === 'private' || visibilityChanged;
+    !mfaUnlocked &&
+    (visibility === 'private' || editingUrl?.visibility === 'private' || visibilityChanged);
 
   const scopedCategories = categories.filter((c) => c.visibility === visibility);
 

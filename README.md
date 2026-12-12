@@ -106,7 +106,7 @@ The server listens on `http://localhost:3000`.
 ## 6. Security Controls Summary
 
 - **No Private Leakage:** Private URL records store `[Encrypted]` in `title`, `NULL` in `destination_url`, and AES-256-GCM ciphertext (AAD bound to `url:<id>`) in `encrypted_payload`. Private counts, titles, categories, tags, and search results are never returned without an active MFA session.
-- **Fresh MFA for Private Mutations:** Creating, editing, deleting, changing visibility, or importing private URLs requires a fresh TOTP code (or recovery code) verified atomically with replay protection.
+- **MFA-Protected Private Mutations:** Creating, editing, deleting, changing visibility, or importing private URLs requires an active MFA-unlocked Private Vault session (or a verified authenticator/recovery code if locked). Regenerating recovery codes always requires a fresh TOTP code.
 - **Automatic Vault Locking:** Default 5-minute MFA vault window (configurable by Super Admin). When expired or manually locked, private URL data is immediately purged from frontend React memory.
 - **CSRF & Cookies:** Session tokens are opaque 256-bit random values stored hashed in PostgreSQL and sent via `HttpOnly` cookies (`__Host-urlvault_session; Secure; SameSite=None; Partitioned` on HTTPS). Mutations require matching `Origin`, `X-Requested-With: URLVault`, and session-bound `X-CSRF-Token`.
 - **Safe URLs & CSVs:** Only `http:` and `https:` protocols are accepted (`javascript:`, `data:`, `file:`, etc. are rejected). CSV exports neutralize formula-injection prefixes (`=`, `+`, `-`, `@`).

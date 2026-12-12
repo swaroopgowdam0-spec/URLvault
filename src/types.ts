@@ -17,6 +17,8 @@ export interface AuthUser {
   recoveryCodesRemaining: number;
 }
 
+export type LoginMethod = 'otp_and_mfa' | 'mfa_only';
+
 export interface SessionInfo {
   configured: boolean;
   missingEnvVars: string[];
@@ -26,6 +28,7 @@ export interface SessionInfo {
   csrfToken: string | null;
   appName: string;
   allowCsvImport: boolean;
+  loginMethod: LoginMethod;
 }
 
 export interface CategoryRecord {
@@ -111,6 +114,7 @@ export interface AppSettings {
   otpResendCooldownSeconds: number;
   sessionDurationHours: number;
   allowCsvImport: boolean;
+  loginMethod: LoginMethod;
 }
 
 export interface MfaEnrollmentSetup {

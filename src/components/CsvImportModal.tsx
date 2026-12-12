@@ -21,6 +21,7 @@ export function CsvImportModal({ open, onClose, mfaUnlocked, onImported }: CsvIm
 
   const includesPrivate =
     visibility === 'private' || /(^|[,\n\r"])private([,\n\r"]|$)/i.test(csv);
+  const needsFreshMfa = includesPrivate && !mfaUnlocked;
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -39,8 +40,8 @@ export function CsvImportModal({ open, onClose, mfaUnlocked, onImported }: CsvIm
       setError('Upload a CSV file or paste CSV rows.');
       return;
     }
-    if (includesPrivate && !/^\d{6}$/.test(totpCode.trim())) {
-      setError('Enter a fresh 6-digit authenticator code to import private URLs.');
+    if (needsFreshMfa && !/^\d{6}$/.test(totpCode.trim())) {
+      setError('Enter a 6-digit authenticator code to import private URLs.');
       return;
     }
 
@@ -56,7 +57,7 @@ export function CsvImportModal({ open, onClose, mfaUnlocked, onImported }: CsvIm
         body: JSON.stringify({
           csv,
           visibility,
-          totpCode: includesPrivate ? totpCode.trim() : undefined,
+          totpCode: needsFreshMfa ? totpCode.trim() : undefined,
         }),
       });
       setSummary({ imported: res.imported, skipped: res.skipped, errors: res.errors || [] });
@@ -107,11 +108,11 @@ export function CsvImportModal({ open, onClose, mfaUnlocked, onImported }: CsvIm
           className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2.5 font-mono text-xs text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
         />
 
-        {includesPrivate && (
+        {needsFreshMfa && (
           <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2">
             <div className="flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-100">
               <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              Fresh MFA code required for private CSV entries
+              MFA verification required for private CSV entries
             </div>
             <input
               type="text"

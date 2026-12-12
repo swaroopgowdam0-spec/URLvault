@@ -16,7 +16,6 @@ import {
   Plus,
   ScrollText,
   Settings,
-  Shield,
   Star,
   Sun,
   Upload,
@@ -27,6 +26,7 @@ import type {
   AuthUser,
   CategoryRecord,
   DashboardSummary,
+  LoginMethod,
   NavSection,
   SessionInfo,
   TagRecord,
@@ -69,9 +69,10 @@ export default function App() {
   const [configIssues, setConfigIssues] = useState<string[]>([]);
   const [appName, setAppName] = useState('URLVault');
   const [allowCsvImport, setAllowCsvImport] = useState(true);
+  const [loginMethod, setLoginMethod] = useState<LoginMethod>('otp_and_mfa');
   const [user, setUser] = useState<AuthUser | null>(null);
 
-  const [section, setSection] = useState<NavSection>('dashboard');
+  const [section, setSection] = useState<NavSection>('public');
   const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
   const [urls, setUrls] = useState<UrlRecord[]>([]);
   const [urlsLoading, setUrlsLoading] = useState(false);
@@ -134,27 +135,38 @@ export default function App() {
       setConfigIssues(info.configIssues || []);
       setAppName(info.appName || 'URLVault');
       setAllowCsvImport(info.allowCsvImport);
+      setLoginMethod(info.loginMethod === 'mfa_only' ? 'mfa_only' : 'otp_and_mfa');
       setCsrfToken(info.csrfToken);
       setUser(info.user);
+      if (info.user) {
+        setSection((prev) => (prev === 'private' ? 'private' : 'dashboard'));
+      } else {
+        setSection((prev) => (prev === 'private' ? 'private' : 'public'));
+      }
       if (!info.user?.mfaUnlocked) {
         purgePrivateState();
       }
     } catch {
       setUser(null);
       setCsrfToken(null);
+      setSection((prev) => (prev === 'private' ? 'private' : 'public'));
     } finally {
       setSessionLoading(false);
     }
   }, [purgePrivateState]);
 
   const loadDashboard = useCallback(async () => {
+    if (!user) {
+      setDashboard(null);
+      return;
+    }
     try {
       const data = await apiRequest<DashboardSummary>('/api/dashboard');
       setDashboard(data);
     } catch {
       setDashboard(null);
     }
-  }, []);
+  }, [user]);
 
   const loadTaxonomy = useCallback(async () => {
     try {
@@ -290,11 +302,9 @@ export default function App() {
     purgePrivateState();
     setCsrfToken(null);
     setUser(null);
-    if (['private', 'logs', 'users', 'settings'].includes(section)) {
-      setSection('dashboard');
-    }
+    setDashboard(null);
+    setSection('public');
     notify('Signed out.', 'info');
-    void loadDashboard();
     void loadTaxonomy();
   };
 
@@ -346,10 +356,10 @@ export default function App() {
   };
 
   const handleToggleFavourite = async (item: UrlRecord) => {
-    if (item.visibility === 'private') {
+    if (item.visibility === 'private' && !user?.mfaUnlocked) {
       setMfaActionTarget({
         title: item.isFavourite ? 'Remove from favourites' : 'Mark as favourite',
-        description: 'Modifying a private URL requires fresh authenticator verification.',
+        description: 'Modifying a private URL requires authenticator verification.',
         actionLabel: 'Verify and update',
         run: async (codes) => {
           await apiRequest(`/api/urls/${item.id}`, {
@@ -378,10 +388,10 @@ export default function App() {
 
   const handleToggleArchive = async (item: UrlRecord) => {
     const nextStatus = item.status === 'archived' ? 'active' : 'archived';
-    if (item.visibility === 'private') {
+    if (item.visibility === 'private' && !user?.mfaUnlocked) {
       setMfaActionTarget({
         title: nextStatus === 'archived' ? 'Archive private URL' : 'Restore private URL',
-        description: 'Modifying a private URL requires fresh authenticator verification.',
+        description: 'Modifying a private URL requires authenticator verification.',
         actionLabel: 'Verify and update',
         run: async (codes) => {
           await apiRequest(`/api/urls/${item.id}`, {
@@ -410,10 +420,10 @@ export default function App() {
   };
 
   const handleDeleteRequest = (item: UrlRecord) => {
-    if (item.visibility === 'private') {
+    if (item.visibility === 'private' && !user?.mfaUnlocked) {
       setMfaActionTarget({
         title: 'Delete private URL',
-        description: `Permanently delete "${item.title}"? Enter a fresh authenticator code to confirm.`,
+        description: `Permanently delete "${item.title}"? Enter your authenticator code to confirm.`,
         actionLabel: 'Delete permanently',
         destructive: true,
         run: async (codes) => {
@@ -462,12 +472,12 @@ export default function App() {
 
   const navItems = useMemo(() => {
     const items: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }>; show: boolean }> = [
-      { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, show: true },
+      { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, show: Boolean(user) },
       { id: 'public', label: 'Public URLs', icon: Globe, show: true },
       { id: 'private', label: 'Private Vault', icon: Lock, show: true },
-      { id: 'favourites', label: 'Favourites', icon: Star, show: true },
-      { id: 'categories', label: 'Categories', icon: FolderOpen, show: true },
-      { id: 'recent', label: 'Recently Accessed', icon: Clock, show: true },
+      { id: 'favourites', label: 'Favourites', icon: Star, show: Boolean(user) },
+      { id: 'categories', label: 'Categories', icon: FolderOpen, show: Boolean(user) },
+      { id: 'recent', label: 'Recently Accessed', icon: Clock, show: Boolean(user) },
       { id: 'archived', label: 'Archived URLs', icon: Archive, show: Boolean(user) },
       { id: 'logs', label: 'Activity Logs', icon: ScrollText, show: Boolean(user) },
       { id: 'users', label: 'User Management', icon: Users, show: user?.role === 'super_admin' },
@@ -476,7 +486,8 @@ export default function App() {
     return items.filter((i) => i.show);
   }, [user]);
 
-  const currentTitle = navItems.find((i) => i.id === section)?.label || 'Dashboard';
+  const currentTitle =
+    navItems.find((i) => i.id === section)?.label || (user ? 'Dashboard' : 'Public URLs');
 
   const canManageCurrent = Boolean(
     user && (section !== 'private' || user.mfaUnlocked)
@@ -502,22 +513,36 @@ export default function App() {
 
       {/* Collapsible Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         } ${sidebarCollapsed ? 'lg:w-[72px]' : 'w-64'}`}
       >
-        <div className="h-16 px-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 shrink-0">
+        <div
+          className={`h-16 flex items-center border-b border-slate-200 dark:border-slate-800 shrink-0 ${
+            sidebarCollapsed ? 'lg:justify-center px-3' : 'justify-between px-3'
+          }`}
+        >
           <button
             type="button"
-            onClick={() => navigate('dashboard')}
-            className="flex items-center gap-2.5 min-w-0 text-left"
+            onClick={() => navigate(user ? 'dashboard' : 'public')}
+            aria-label={appName}
+            className="flex items-center justify-center min-w-0 flex-1 text-left focus-visible:outline-offset-4 lg:justify-start"
           >
-            <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-blue-600 text-white flex items-center justify-center shrink-0">
-              <Shield className="w-4 h-4" />
-            </div>
-            {!sidebarCollapsed && (
-              <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate">
-                {appName}
+            {sidebarCollapsed ? (
+              <span className="inline-flex items-center justify-center rounded-lg overflow-hidden w-11 h-11 bg-white dark:bg-white shrink-0">
+                <img
+                  src="/assets/aistudio/URLVault_Vault_and_Chain_Logo_48bcef14.png"
+                  alt={appName}
+                  className="h-10 w-auto max-w-none object-cover object-left"
+                />
+              </span>
+            ) : (
+              <span className="inline-flex items-center justify-start rounded-lg overflow-hidden dark:bg-white dark:px-2 dark:py-0.5 max-w-full">
+                <img
+                  src="/assets/aistudio/URLVault_Vault_and_Chain_Logo_48bcef14.png"
+                  alt={appName}
+                  className="h-14 w-auto max-w-[216px] object-contain"
+                />
               </span>
             )}
           </button>
@@ -696,8 +721,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Dashboard View */}
-          {section === 'dashboard' && (
+          {/* Dashboard View (Authenticated Admin only) */}
+          {section === 'dashboard' && user && (
             <div className="space-y-6">
               {/* Metrics Row — private count strictly omitted unless MFA is unlocked */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -903,7 +928,8 @@ export default function App() {
           )}
 
           {/* URL Directory Views */}
-          {(['public', 'favourites', 'recent', 'archived'].includes(section) ||
+          {(section === 'public' ||
+            (Boolean(user) && ['favourites', 'recent', 'archived'].includes(section)) ||
             (section === 'private' && user?.mfaUnlocked)) && (
             <div className="space-y-4">
               {user && (
@@ -985,8 +1011,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Categories View */}
-          {section === 'categories' && (
+          {/* Categories View (Authenticated Admin only) */}
+          {section === 'categories' && user && (
             <CategoriesPanel
               categories={categories}
               user={user}
@@ -1016,6 +1042,7 @@ export default function App() {
               onSettingsSaved={(s) => {
                 setAppName(s.appName);
                 setAllowCsvImport(s.allowCsvImport);
+                setLoginMethod(s.loginMethod);
                 setUser((prev) =>
                   prev ? { ...prev, mfaSessionMinutes: s.mfaSessionMinutes } : null
                 );
@@ -1030,13 +1057,12 @@ export default function App() {
         open={authModalOpen}
         configured={configured}
         appName={appName}
+        loginMethod={loginMethod}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={(authedUser) => {
           setUser(authedUser);
+          setSection((prev) => (prev === 'private' ? 'private' : 'dashboard'));
           notify(`Signed in as ${authedUser.email}.`, 'success');
-          void loadDashboard();
-          void loadTaxonomy();
-          void loadUrls();
         }}
       />
 

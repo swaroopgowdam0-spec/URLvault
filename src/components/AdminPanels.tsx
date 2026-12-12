@@ -670,6 +670,66 @@ export function SettingsPanel({
             </h3>
           </div>
 
+          <div className="space-y-2.5 pb-2 border-b border-slate-100 dark:border-slate-800">
+            <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Login preference
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label
+                className={`flex items-start gap-3 rounded-lg border p-3.5 cursor-pointer transition-colors ${
+                  settings.loginMethod === 'otp_and_mfa'
+                    ? 'border-blue-600 bg-blue-50/60 dark:border-blue-500 dark:bg-blue-950/40'
+                    : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="loginMethod"
+                  checked={settings.loginMethod === 'otp_and_mfa'}
+                  onChange={() => setSettings({ ...settings, loginMethod: 'otp_and_mfa' })}
+                  className="mt-0.5 text-blue-600"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Email OTP + MFA
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Sign in with administrator email code, then verify MFA for Private Vault.
+                  </p>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-3 rounded-lg border p-3.5 transition-colors ${
+                  !user.mfaEnrolled && settings.loginMethod !== 'mfa_only'
+                    ? 'opacity-55 cursor-not-allowed border-slate-200 dark:border-slate-800'
+                    : settings.loginMethod === 'mfa_only'
+                      ? 'cursor-pointer border-blue-600 bg-blue-50/60 dark:border-blue-500 dark:bg-blue-950/40'
+                      : 'cursor-pointer border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="loginMethod"
+                  disabled={!user.mfaEnrolled && settings.loginMethod !== 'mfa_only'}
+                  checked={settings.loginMethod === 'mfa_only'}
+                  onChange={() => setSettings({ ...settings, loginMethod: 'mfa_only' })}
+                  className="mt-0.5 text-blue-600"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Only MFA
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {user.mfaEnrolled || settings.loginMethod === 'mfa_only'
+                      ? 'Skip email and OTP. Prompt directly for the 6-digit authenticator code.'
+                      : 'Enroll your authenticator app first to enable MFA-only login.'}
+                  </p>
+                </div>
+              </label>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
               Application name

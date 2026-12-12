@@ -24,6 +24,7 @@ import {
   ensureSuperAdminBootstrapped,
   getAppSettings,
   getSupabase,
+  hasAnyActiveMfaUser,
   runOpportunisticCleanup,
   writeAuditLog,
 } from './db.ts';
@@ -243,6 +244,10 @@ export function createApiRouter(): Router {
   router.get('/auth/session', async (req: Request, res: Response) => {
     setNoStoreHeaders(res);
     const settings = await getAppSettings();
+    const effectiveLoginMethod =
+      settings.loginMethod === 'mfa_only' && (await hasAnyActiveMfaUser())
+        ? 'mfa_only'
+        : 'otp_and_mfa';
     res.json({
       configured: isFullyConfigured(),
       missingEnvVars: getMissingEnvVars(),
@@ -252,6 +257,7 @@ export function createApiRouter(): Router {
       csrfToken: req.sessionCtx?.csrfToken ?? null,
       appName: settings.appName,
       allowCsvImport: settings.allowCsvImport,
+      loginMethod: effectiveLoginMethod,
     });
   });
 
@@ -281,6 +287,14 @@ export function createApiRouter(): Router {
 
     await ensureSuperAdminBootstrapped();
     void runOpportunisticCleanup();
+
+    const preSettings = await getAppSettings();
+    if (preSettings.loginMethod === 'mfa_only' && (await hasAnyActiveMfaUser())) {
+      res.status(403).json({
+        error: 'Email OTP sign-in is disabled. Sign in using your authenticator app code.',
+      });
+      return;
+    }
 
     const parsed = emailSchema.safeParse(req.body?.email);
     if (!parsed.success) {
@@ -627,6 +641,226 @@ export function createApiRouter(): Router {
     }
     clearSessionCookie(req, res);
     res.json({ ok: true });
+  });
+
+  // -------------------------------------------------------------------------
+  // Direct MFA-Only Sign-In (enabled via Settings -> Login Preference)
+  // -------------------------------------------------------------------------
+  router.post('/auth/verify-mfa-login', async (req: Request, res: Response) => {
+    setNoStoreHeaders(res);
+    if (!ensureConfigured(res)) return;
+    if (!isCryptoConfigured()) {
+      res.status(503).json({ error: 'Encryption key is not configured on the server.' });
+      return;
+    }
+
+    const settings = await getAppSettings();
+    if (settings.loginMethod !== 'mfa_only' || !(await hasAnyActiveMfaUser())) {
+      res.status(403).json({ error: 'MFA-only sign-in is not enabled.' });
+      return;
+    }
+
+    const ipLimit = await checkRateLimit(`mfa-login:ip:${req.ipHash}`, 10, 600);
+    if (!ipLimit.allowed) {
+      res.status(429).json({
+        error: `Too many sign-in attempts. Please wait ${ipLimit.retryAfterSeconds} seconds.`,
+      });
+      return;
+    }
+
+    const globalLimit = await checkRateLimit('mfa-login:global', 30, 600);
+    if (!globalLimit.allowed) {
+      res.status(429).json({
+        error: 'Too many sign-in attempts right now. Please try again shortly.',
+      });
+      return;
+    }
+
+    const rawTotp = typeof req.body?.totpCode === 'string' ? req.body.totpCode.trim() : '';
+    const rawRecovery = typeof req.body?.recoveryCode === 'string' ? req.body.recoveryCode.trim() : '';
+    const useTotp = /^\d{6}$/.test(rawTotp);
+    const useRecovery = !useTotp && rawRecovery.length >= 6;
+
+    if (!useTotp && !useRecovery) {
+      res.status(400).json({ error: 'Enter a valid 6-digit authenticator code or recovery code.' });
+      return;
+    }
+
+    const sb = getSupabase();
+    const { data: creds } = await sb
+      .from('mfa_credentials')
+      .select('user_id, encrypted_secret')
+      .eq('is_enabled', true);
+
+    if (!creds || creds.length === 0) {
+      res.status(401).json({ error: 'Invalid or expired authenticator code.' });
+      return;
+    }
+
+    const userIds = creds.map((c) => c.user_id);
+    const { data: activeUsers } = await sb
+      .from('users')
+      .select('id, email, full_name, role, status')
+      .in('id', userIds)
+      .eq('status', 'active');
+
+    const activeUserMap = new Map((activeUsers ?? []).map((u) => [u.id, u]));
+    let matchedUser: {
+      id: string;
+      email: string;
+      full_name: string;
+      role: 'admin' | 'super_admin';
+      status: 'active' | 'disabled';
+    } | null = null;
+    let method: 'totp' | 'recovery' = 'totp';
+
+    if (useTotp) {
+      const matches: Array<{ userId: string; step: number }> = [];
+      for (const cred of creds) {
+        if (!cred.encrypted_secret || !activeUserMap.has(cred.user_id)) continue;
+        try {
+          const secret = decryptSecret(cred.encrypted_secret, `mfa:${cred.user_id}`);
+          const check = verifyTotpCode(secret, rawTotp, 1);
+          if (check.valid && check.step !== null) {
+            matches.push({ userId: cred.user_id, step: check.step });
+          }
+        } catch {
+          // Skip unreadable credentials safely
+        }
+      }
+
+      if (matches.length !== 1) {
+        await writeAuditLog({
+          action: 'auth.mfa_login_failed',
+          resourceType: 'auth',
+          result: 'failure',
+          metadata: { reason: matches.length > 1 ? 'ambiguous_match' : 'invalid_code' },
+          ipHash: req.ipHash,
+        });
+        res.status(401).json({
+          error:
+            matches.length > 1
+              ? 'Wait for the next 30-second authenticator code and try again.'
+              : 'Invalid or expired authenticator code.',
+        });
+        return;
+      }
+
+      const target = matches[0];
+      const { data: advanced } = await sb.rpc('advance_totp_step', {
+        p_user_id: target.userId,
+        p_step: target.step,
+      });
+
+      if (!advanced) {
+        await writeAuditLog({
+          userId: target.userId,
+          actorEmail: activeUserMap.get(target.userId)?.email ?? null,
+          action: 'auth.mfa_login_failed',
+          resourceType: 'auth',
+          result: 'failure',
+          metadata: { reason: 'replayed_code' },
+          ipHash: req.ipHash,
+        });
+        res.status(401).json({ error: 'This code was already used. Wait for the next 30-second code.' });
+        return;
+      }
+
+      matchedUser = activeUserMap.get(target.userId) ?? null;
+      method = 'totp';
+    } else {
+      for (const cred of creds) {
+        if (!activeUserMap.has(cred.user_id)) continue;
+        const codeHash = hashRecoveryCode(cred.user_id, rawRecovery);
+        const { data: consumed } = await sb.rpc('consume_recovery_code', {
+          p_user_id: cred.user_id,
+          p_code_hash: codeHash,
+        });
+        if (consumed) {
+          matchedUser = activeUserMap.get(cred.user_id) ?? null;
+          method = 'recovery';
+          break;
+        }
+      }
+
+      if (!matchedUser) {
+        await writeAuditLog({
+          action: 'auth.mfa_login_failed',
+          resourceType: 'auth',
+          result: 'failure',
+          metadata: { reason: 'invalid_recovery_code' },
+          ipHash: req.ipHash,
+        });
+        res.status(401).json({ error: 'Invalid or already used recovery code.' });
+        return;
+      }
+    }
+
+    if (!matchedUser) {
+      res.status(401).json({ error: 'Invalid or expired authenticator code.' });
+      return;
+    }
+
+    const rawToken = generateOpaqueToken(32);
+    const tokenHash = hashSessionToken(rawToken);
+    const csrfToken = generateOpaqueToken(24);
+    const maxAgeSeconds = settings.sessionDurationHours * 3600;
+    const expiresAt = new Date(Date.now() + maxAgeSeconds * 1000).toISOString();
+    const mfaExpiresAt = new Date(Date.now() + settings.mfaSessionMinutes * 60 * 1000).toISOString();
+    const nowIso = new Date().toISOString();
+
+    const { error: sessionError } = await sb.from('sessions').insert({
+      user_id: matchedUser.id,
+      token_hash: tokenHash,
+      csrf_token: csrfToken,
+      mfa_verified_at: nowIso,
+      mfa_expires_at: mfaExpiresAt,
+      expires_at: expiresAt,
+      user_agent: String(req.headers['user-agent'] || '').slice(0, 240),
+      ip_hash: req.ipHash,
+    });
+
+    if (sessionError) {
+      res.status(500).json({ error: 'Unable to create session.' });
+      return;
+    }
+
+    await sb.from('users').update({ last_login_at: nowIso }).eq('id', matchedUser.id);
+    setSessionCookie(req, res, rawToken, maxAgeSeconds);
+
+    await writeAuditLog({
+      userId: matchedUser.id,
+      actorEmail: matchedUser.email,
+      action: 'auth.mfa_login_success',
+      resourceType: 'session',
+      result: 'success',
+      metadata: { method },
+      ipHash: req.ipHash,
+    });
+
+    const { count: recoveryCount } = await sb
+      .from('mfa_recovery_codes')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', matchedUser.id)
+      .is('consumed_at', null);
+
+    res.json({
+      ok: true,
+      csrfToken,
+      user: {
+        id: matchedUser.id,
+        email: matchedUser.email,
+        fullName: matchedUser.full_name || matchedUser.email,
+        role: matchedUser.role,
+        status: matchedUser.status,
+        mfaEnrolled: true,
+        mfaUnlocked: true,
+        mfaExpiresAt,
+        mfaSessionMinutes: settings.mfaSessionMinutes,
+        lastLoginAt: nowIso,
+        recoveryCodesRemaining: recoveryCount ?? 0,
+      },
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -1160,10 +1394,12 @@ export function createApiRouter(): Router {
         res.status(503).json({ error: 'ENCRYPTION_KEY is not configured for private URL storage.' });
         return;
       }
-      const mfaCheck = await verifyFreshMfaCode(req, input.totpCode, input.recoveryCode, true);
-      if (!mfaCheck.ok) {
-        res.status(403).json({ error: mfaCheck.error, code: 'FRESH_MFA_REQUIRED' });
-        return;
+      if (!ctx.user.mfaUnlocked) {
+        const mfaCheck = await verifyFreshMfaCode(req, input.totpCode, input.recoveryCode, true);
+        if (!mfaCheck.ok) {
+          res.status(403).json({ error: mfaCheck.error, code: 'MFA_LOCKED' });
+          return;
+        }
       }
     }
 
@@ -1251,10 +1487,10 @@ export function createApiRouter(): Router {
     const visibilityChanged = input.visibility !== undefined && input.visibility !== existing.visibility;
     const touchesPrivate = existing.visibility === 'private' || input.visibility === 'private';
 
-    if (touchesPrivate || visibilityChanged) {
+    if ((touchesPrivate || visibilityChanged) && !ctx.user.mfaUnlocked) {
       const mfaCheck = await verifyFreshMfaCode(req, input.totpCode, input.recoveryCode, true);
       if (!mfaCheck.ok) {
-        res.status(403).json({ error: mfaCheck.error, code: 'FRESH_MFA_REQUIRED' });
+        res.status(403).json({ error: mfaCheck.error, code: 'MFA_LOCKED' });
         return;
       }
     }
@@ -1354,12 +1590,12 @@ export function createApiRouter(): Router {
       return;
     }
 
-    if (existing.visibility === 'private') {
+    if (existing.visibility === 'private' && !ctx.user.mfaUnlocked) {
       const totpCode = String(req.body?.totpCode || req.headers['x-mfa-code'] || '');
       const recoveryCode = String(req.body?.recoveryCode || '');
       const mfaCheck = await verifyFreshMfaCode(req, totpCode, recoveryCode, true);
       if (!mfaCheck.ok) {
-        res.status(403).json({ error: mfaCheck.error, code: 'FRESH_MFA_REQUIRED' });
+        res.status(403).json({ error: mfaCheck.error, code: 'MFA_LOCKED' });
         return;
       }
     }
@@ -1524,10 +1760,10 @@ export function createApiRouter(): Router {
       defaultVisibility === 'private' ||
       rows.some((r) => (r.visibility || '').toLowerCase() === 'private');
 
-    if (hasPrivate) {
+    if (hasPrivate && !ctx.user.mfaUnlocked) {
       const mfaCheck = await verifyFreshMfaCode(req, req.body?.totpCode, req.body?.recoveryCode, true);
       if (!mfaCheck.ok) {
-        res.status(403).json({ error: mfaCheck.error, code: 'FRESH_MFA_REQUIRED' });
+        res.status(403).json({ error: mfaCheck.error, code: 'MFA_LOCKED' });
         return;
       }
     }
@@ -2153,6 +2389,15 @@ export function createApiRouter(): Router {
       mapping.session_duration_hours = parsed.data.sessionDurationHours;
     }
     if (parsed.data.allowCsvImport !== undefined) mapping.allow_csv_import = parsed.data.allowCsvImport;
+    if (parsed.data.loginMethod !== undefined) {
+      if (parsed.data.loginMethod === 'mfa_only' && !(await hasAnyActiveMfaUser())) {
+        res.status(400).json({
+          error: 'Enroll authenticator MFA on at least one active administrator before switching to MFA-only login.',
+        });
+        return;
+      }
+      mapping.login_method = parsed.data.loginMethod;
+    }
 
     for (const [key, value] of Object.entries(mapping)) {
       await sb.from('app_settings').upsert(
