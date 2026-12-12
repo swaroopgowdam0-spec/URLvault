@@ -131,8 +131,8 @@ export default function App() {
     try {
       const info = await apiRequest<SessionInfo>('/api/auth/session');
       setConfigured(info.configured);
-      setMissingEnvVars(info.missingEnvVars || []);
-      setConfigIssues(info.configIssues || []);
+      setMissingEnvVars(Array.isArray(info.missingEnvVars) ? info.missingEnvVars : []);
+      setConfigIssues(Array.isArray(info.configIssues) ? info.configIssues : []);
       setAppName(info.appName || 'URLVault');
       setAllowCsvImport(info.allowCsvImport);
       setLoginMethod(info.loginMethod === 'mfa_only' ? 'mfa_only' : 'otp_and_mfa');
@@ -180,8 +180,8 @@ export default function App() {
         apiRequest<CategoryRecord[]>('/api/categories'),
         apiRequest<TagRecord[]>('/api/tags'),
       ]);
-      setCategories(cats);
-      setTags(tagRows);
+      setCategories(Array.isArray(cats) ? cats : []);
+      setTags(Array.isArray(tagRows) ? tagRows : []);
     } catch {
       setCategories([]);
       setTags([]);
@@ -216,7 +216,7 @@ export default function App() {
       qs.set('sort', section === 'recent' && sortBy === 'created_desc' ? 'recent_access' : sortBy);
 
       const res = await apiRequest<{ items: UrlRecord[] }>(`/api/urls?${qs.toString()}`);
-      setUrls(res.items || []);
+      setUrls(Array.isArray(res.items) ? res.items : []);
     } catch (err) {
       if (err instanceof ApiError && err.status === 403 && section === 'private') {
         purgePrivateState();

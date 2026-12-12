@@ -52,7 +52,18 @@ export async function apiRequest<T>(
     return (await response.text()) as T;
   }
 
-  const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!contentType.includes('application/json')) {
+    throw new ApiError(
+      'Backend API returned a non-JSON response. Check your Vercel /api routing and serverless function logs.',
+      response.ok ? 502 : response.status,
+      'NON_JSON_RESPONSE'
+    );
+  }
+
+  const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!data || typeof data !== 'object') {
+    throw new ApiError('Backend API returned invalid JSON.', response.ok ? 502 : response.status);
+  }
   if (!response.ok) {
     throw new ApiError(
       typeof data.error === 'string' ? data.error : 'Request failed.',
