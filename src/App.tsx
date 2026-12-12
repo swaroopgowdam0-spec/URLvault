@@ -146,9 +146,15 @@ export default function App() {
       if (!info.user?.mfaUnlocked) {
         purgePrivateState();
       }
-    } catch {
+    } catch (err) {
       setUser(null);
       setCsrfToken(null);
+      setConfigured(false);
+      setConfigIssues([
+        err instanceof Error && err.message
+          ? `Unable to reach backend API: ${err.message}`
+          : 'Unable to reach backend API (/api/auth/session). Check your deployment routing and environment variables.',
+      ]);
       setSection((prev) => (prev === 'private' ? 'private' : 'public'));
     } finally {
       setSessionLoading(false);
